@@ -1,0 +1,139 @@
+V1.
+#include <AFMotor.h>
+// L293D
+constexpr uint8_t MOTOR_1_CH = 1;
+constexpr uint8_t MOTOR_2_CH = 2;
+constexpr uint8_t MOTOR_3_CH = 3;
+constexpr uint8_t MOTOR_4_CH = 4;
+constexpr uint8_t FRONT_SENSOR_PIN = A1; // Передній датчик
+constexpr uint8_t REAR_SENSOR_PIN  = A2; // Задній датчик
+// Рівень сигналу при виявленні перешкоди після інверторів SN74HC86N
+constexpr int OBSTACLE_DETECTED_LEVEL = HIGH;
+// Константи швидкості та гальмування 
+constexpr int MOTORS_COUNT = 4;
+constexpr int FIRST_MOTOR_INDEX = 0;
+constexpr int WHEEL_CRUISE_SPEED = 120; // Оптимальна швидкість без зайвої інерції
+constexpr int WHEEL_BRAKE_PULSE_SPEED = 180; // Потужність контр-імпульсу для гасіння інерції
+constexpr int WHEEL_STOP_SPEED = 0;
+constexpr int ACCEL_SPEED_STEP = 20;
+constexpr unsigned long ACCEL_STEP_DELAY_MS = 30UL;
+constexpr unsigned long ACTIVE_BRAKE_PULSE_MS = 80UL; // Тривалість активного контр-гальмування
+constexpr unsigned long INITIAL_TIMESTAMP_MS = 0UL;
+constexpr unsigned long SERIAL_BAUD_RATE = 9600UL;
+
+AF_DCMotor motors[MOTORS_COUNT] = {
+  AF_DCMotor(MOTOR_1_CH),
+  AF_DCMotor(MOTOR_2_CH),
+  AF_DCMotor(MOTOR_3_CH),
+  AF_DCMotor(MOTOR_4_CH)
+};
+// Стани скінченного автомата
+enum class State {
+  MOVE_FORWARD,
+  MOVE_BACKWARD,
+  ACTIVE_BRAKING,
+  BLOCKED
+};
+State activeDirectionState= State::MOVE_FORWARD;
+State currentState = State::MOVE_FORWARD;
+
+unsigned long lastUpdateMs = INITIAL_TIMESTAMP_MS;
+unsigned long brakeStartMs = INITIAL_TIMESTAMP_MS;
+
+int currentSpeed = WHEEL_STOP_SPEED;
+int targetSpeed = WHEEL_STOP_SPEED;
+uint8_t currentDir= FORWARD;
+uint8_t targetDir = FORWARD;
+bool isBrakingActive= false;
+
+void setup() {
+  Serial.begin(SERIAL_BAUD_RATE);
+  pinMode(FRONT_SENSOR_PIN, INPUT);
+  pinMode(REAR_SENSOR_PIN, INPUT);
+}
+void loop() {
+  const unsigned long currentMs = millis();
+  const bool frontObstacle = (digitalRead(FRONT_SENSOR_PIN) == OBSTACLE_DETECTED_LEVEL);
+  const bool rearObstacle  = (digitalRead(REAR_SENSOR_PIN)  == OBSTACLE_DETECTED_LEVEL);
+  // 1.СТОП
+  if (frontObstacle && rearObstacle) {
+    currentState = State::BLOCKED;
+    isBrakingActive = false;
+  } else {
+    // 2. Перевірка необхідності зміни напрямку
+    if (activeDirectionState == State::MOVE_FORWARD && frontObstacle) {
+      activeDirectionState = State::MOVE_BACKWARD;
+      startActiveBrakePulse(currentMs, BACKWARD);
+    } else if (activeDirectionState == State::MOVE_BACKWARD && rearObstacle) {
+      activeDirectionState = State::MOVE_FORWARD;
+      startActiveBrakePulse(currentMs, FORWARD);
+    }
+    currentState = isBrakingActive ? State::ACTIVE_BRAKING : activeDirectionState;
+  }
+  // 3. Виконання поточного стану
+  switch (currentState) {
+    case State::BLOCKED:
+      currentSpeed = WHEEL_STOP_SPEED;
+      targetSpeed  = WHEEL_STOP_SPEED;
+      stopMotorsImmediately();
+      break;
+
+    case State::ACTIVE_BRAKING:
+      if (currentMs - brakeStartMs >= ACTIVE_BRAKE_PULSE_MS) {
+        isBrakingActive = false;
+        currentSpeed    = WHEEL_STOP_SPEED;
+        currentDir      = targetDir;
+      } else {
+        // Короткий контр-імпульс у новий напрямок для миттєвого гасіння інерції
+        applyRawMotorCommand(targetDir, WHEEL_BRAKE_PULSE_SPEED);
+      }
+      break;
+
+    case State::MOVE_FORWARD:
+      targetDir   = FORWARD;
+      targetSpeed = WHEEL_CRUISE_SPEED;
+      updateSmoothAcceleration(currentMs);
+      applyRawMotorCommand(currentDir, currentSpeed);
+      break;
+
+    case State::MOVE_BACKWARD:
+      targetDir   = BACKWARD;
+      targetSpeed = WHEEL_CRUISE_SPEED;
+      updateSmoothAcceleration(currentMs);
+      applyRawMotorCommand(currentDir, currentSpeed);
+      break;
+  }
+}
+void startActiveBrakePulse(unsigned long nowMs, uint8_t newDirection) {
+  isBrakingActive = true;
+  brakeStartMs    = nowMs;
+  targetDir       = newDirection;
+}
+// Плавний розгін після зупинки
+void updateSmoothAcceleration(unsigned long nowMs) {
+  if (nowMs - lastUpdateMs < ACCEL_STEP_DELAY_MS) {
+    return;
+  }
+  lastUpdateMs = nowMs;
+
+  if (currentSpeed < targetSpeed) {
+    currentSpeed += ACCEL_SPEED_STEP;
+    if (currentSpeed > targetSpeed) {
+      currentSpeed = targetSpeed;
+    }
+  }
+}
+
+void applyRawMotorCommand(uint8_t direction, int speed) {
+  for (int i = FIRST_MOTOR_INDEX; i < MOTORS_COUNT; i++) {
+    motors[i].setSpeed(speed);
+    motors[i].run(direction);
+  }
+}
+
+void stopMotorsImmediately() {
+  for (int i = FIRST_MOTOR_INDEX; i < MOTORS_COUNT; i++) {
+    motors[i].setSpeed(WHEEL_STOP_SPEED);
+    motors[i].run(RELEASE);
+  }
+}
