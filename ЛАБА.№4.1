@@ -1,0 +1,70 @@
+const int PIN_LATCH = 13; // RCLK (Засувка)
+const int PIN_CLOCK = 12; // SRCLK (Тактові імпульси)
+const int PIN_DATA  = 11; // DS / SER (Послідовні дані)
+// Системні параметри роботи
+const unsigned int SHIFT_DELAY_MS = 100; // Час паузи між світлодіодами 
+const uint8_t TOTAL_LEDS = 8; 
+const uint8_t BITS_PER_BYTE = 8; // Розрядність регістру зсуву (8 біт)
+// Іменовані математичні та індексні константи
+const uint8_t INDEX_START = 0; 
+const uint8_t BIT_SHIFT_BASE = 1; // зсув
+const uint8_t MSB_BIT_INDEX = BITS_PER_BYTE - 1; // Індекс старшого біта (7)
+
+class RunningLight {
+private:
+  int latchPin;
+  int clockPin;
+  int dataPin;
+  unsigned int delayTimeMs;
+  
+  void writeByteManually(uint8_t dataByte) {
+    for (int bitIndex = MSB_BIT_INDEX; bitIndex >= INDEX_START; bitIndex--) {
+      // 1. Скидання тактової лінії
+      digitalWrite(clockPin, LOW);
+      // 2. Виділяємо стан біта за допомогою іменованої бази зсуву
+      bool bitState = (dataByte & (BIT_SHIFT_BASE << bitIndex)) != INDEX_START;
+      digitalWrite(dataPin, bitState ? HIGH : LOW);
+      // 3.
+      digitalWrite(clockPin, HIGH);
+      digitalWrite(clockPin, LOW);
+    }
+  }
+  void latchOutput() {
+    digitalWrite(latchPin, HIGH);
+    digitalWrite(latchPin, LOW);
+  }
+public:
+  RunningLight(int latch, int clock, int data, unsigned int delayMs)
+    : latchPin(latch), clockPin(clock), dataPin(data), delayTimeMs(delayMs) {}
+
+  void begin() {
+    pinMode(latchPin, OUTPUT);
+    pinMode(clockPin, OUTPUT);
+    pinMode(dataPin, OUTPUT);
+
+    digitalWrite(latchPin, LOW);
+    digitalWrite(clockPin, LOW);
+    digitalWrite(dataPin, LOW);
+  }
+  void runCycle() {
+    for (uint8_t ledIndex = INDEX_START; ledIndex < TOTAL_LEDS; ledIndex++) {
+      // Маска бігучого вогню
+      uint8_t pattern = (BIT_SHIFT_BASE << ledIndex);
+
+      digitalWrite(latchPin, LOW);
+      writeByteManually(pattern);
+      latchOutput();
+
+      delay(delayTimeMs);
+    }
+  }
+};
+RunningLight runningLight(PIN_LATCH, PIN_CLOCK, PIN_DATA, SHIFT_DELAY_MS);
+
+void setup() {
+  runningLight.begin();
+}
+
+void loop() {
+  runningLight.runCycle();
+}
