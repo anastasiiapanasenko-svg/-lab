@@ -1,0 +1,208 @@
+V2.
+#include <AFMotor.h>
+//L293D
+constexpr uint8_t MOTOR_FRONT_LEFT_CH = 1;
+constexpr uint8_t MOTOR_REAR_LEFT_CH = 2;
+constexpr uint8_t MOTOR_REAR_RIGHT_CH = 3;
+constexpr uint8_t MOTOR_FRONT_RIGHT_CH = 4;
+// Піни підключення
+constexpr uint8_t FRONT_SENSOR_PIN = A1; // Передній датчик (після інвертора)
+constexpr uint8_t REAR_SENSOR_PIN  = A2; // Задній датчик (після інвертора)
+constexpr uint8_t RANDOM_SEED_PIN  = A5; // Вільний пін для ініціалізації randomSeed()
+// Рівень сигналу при виявленні перешкоди після інверторів SN74HC86N
+constexpr int OBSTACLE_DETECTED_LEVEL = HIGH;
+// Константи швидкості та гальмування
+constexpr int MOTORS_COUNT = 4;
+constexpr int FIRST_MOTOR_INDEX = 0;
+constexpr int WHEEL_CRUISE_SPEED = 120; // Швидкість звичайного руху вперед/назад
+constexpr int WHEEL_STRAFE_SPEED  = 165; // Швидкість бічного зміщення (для Mecanum потрібна трохи більша тяга)
+constexpr int WHEEL_BRAKE_PULSE_SPEED = 180; // Потужність контр-імпульсу гальмування
+constexpr int WHEEL_STOP_SPEED = 0;
+constexpr int ACCEL_SPEED_STEP = 20;
+// Часові інтервали
+constexpr unsigned long ACCEL_STEP_DELAY_MS = 30UL;
+constexpr unsigned long ACTIVE_BRAKE_PULSE_MS = 80UL;
+constexpr unsigned long DOUBLE_BLOCK_WAIT_MS = 3000UL; // 3 секунди очікування при подвійній перешкоді
+constexpr unsigned long STRAFE_35CM_DURATION_MS = 950UL;  // Час бокового проїзду 30-40 см 
+constexpr unsigned long INITIAL_TIMESTAMP_MS = 0UL;
+constexpr unsigned long SERIAL_BAUD_RATE = 9600UL;
+// Константи вибору випадкового напрямку по осі Y
+constexpr long RANDOM_DIR_MIN       = 0L;
+constexpr long RANDOM_DIR_MAX_EXCL  = 2L;
+constexpr long STRAFE_LEFT_CHOICE   = 0L;
+
+AF_DCMotor motors[MOTORS_COUNT] = {
+  AF_DCMotor(MOTOR_FRONT_LEFT_CH),
+  AF_DCMotor(MOTOR_REAR_LEFT_CH),
+  AF_DCMotor(MOTOR_REAR_RIGHT_CH),
+  AF_DCMotor(MOTOR_FRONT_RIGHT_CH)
+};
+// Стани скінченного автомата
+enum class State {
+  MOVE_FORWARD,
+  MOVE_BACKWARD,
+  ACTIVE_BRAKING,
+  BLOCKED_WAITING,
+  EVADE_STRAFE_Y
+};
+
+// бічний руху по Y
+enum class StrafeDirection {
+  LEFT,
+  RIGHT
+};
+State activeDirectionState = State::MOVE_FORWARD;
+State currentState         = State::MOVE_FORWARD;
+StrafeDirection evadeDir   = StrafeDirection::RIGHT;
+
+unsigned long lastUpdateMs   = INITIAL_TIMESTAMP_MS;
+unsigned long brakeStartMs   = INITIAL_TIMESTAMP_MS;
+unsigned long blockedStartMs = INITIAL_TIMESTAMP_MS;
+unsigned long strafeStartMs  = INITIAL_TIMESTAMP_MS;
+
+int currentSpeed     = WHEEL_STOP_SPEED;
+int targetSpeed      = WHEEL_STOP_SPEED;
+uint8_t currentDir   = FORWARD;
+uint8_t targetDir    = FORWARD;
+bool isBrakingActive = false;
+bool isBlockedTimerOn = false;
+
+void setup() {
+  Serial.begin(SERIAL_BAUD_RATE);
+  pinMode(FRONT_SENSOR_PIN, INPUT);
+  pinMode(REAR_SENSOR_PIN, INPUT);
+
+  // Ініціалізуємо генератор випадкових чисел шумом із вільного аналогового піна
+  randomSeed(analogRead(RANDOM_SEED_PIN));
+}
+void loop() {
+  const unsigned long currentMs = millis();
+  const bool frontObstacle = (digitalRead(FRONT_SENSOR_PIN) == OBSTACLE_DETECTED_LEVEL);
+  const bool rearObstacle  = (digitalRead(REAR_SENSOR_PIN)  == OBSTACLE_DETECTED_LEVEL);
+  // 1. Якщо робот вже виконує боковий об'їзд по осі Y доводимо маневр до кінця (30-40 см)
+  if (currentState == State::EVADE_STRAFE_Y) {
+    if (currentMs - strafeStartMs >= STRAFE_35CM_DURATION_MS) {
+      //плавно відновлюємо пінг-понг
+      currentSpeed = WHEEL_STOP_SPEED;
+      currentState = activeDirectionState;
+    } else {
+      applyStrafeCommand(evadeDir, WHEEL_STRAFE_SPEED);
+      return;
+    }
+  }
+  // 2. Перевірка подвійної перешкоди
+  if (frontObstacle && rearObstacle) {
+    isBrakingActive = false;
+    currentState    = State::BLOCKED_WAITING;
+    if (!isBlockedTimerOn) {
+      isBlockedTimerOn = true;
+      blockedStartMs   = currentMs;
+    } else if (currentMs - blockedStartMs >= DOUBLE_BLOCK_WAIT_MS) {
+      // Минуло 3 секунди подвійної перешкоди, обираємо випадковий бік по осі Y
+      isBlockedTimerOn = false;
+      evadeDir = (random(RANDOM_DIR_MIN, RANDOM_DIR_MAX_EXCL) == STRAFE_LEFT_CHOICE)
+                   ? StrafeDirection::LEFT
+                   : StrafeDirection::RIGHT;
+      strafeStartMs = currentMs;
+      currentState  = State::EVADE_STRAFE_Y;
+      applyStrafeCommand(evadeDir, WHEEL_STRAFE_SPEED);
+      return;
+    }
+  } else {
+    // Якщо хоча б одна перешкода зникла до спливу 3 секунд,скидаємо таймер блокування
+    isBlockedTimerOn = false;
+    // 3. Звичайна логіка пінг-понгу
+    if (activeDirectionState == State::MOVE_FORWARD && frontObstacle) {
+      activeDirectionState = State::MOVE_BACKWARD;
+      startActiveBrakePulse(currentMs, BACKWARD);
+    } else if (activeDirectionState == State::MOVE_BACKWARD && rearObstacle) {
+      activeDirectionState = State::MOVE_FORWARD;
+      startActiveBrakePulse(currentMs, FORWARD);
+    }
+    currentState = isBrakingActive ? State::ACTIVE_BRAKING : activeDirectionState;
+  }
+  // 4. Виконання поточного стану
+  switch (currentState) {
+    case State::BLOCKED_WAITING:
+      currentSpeed = WHEEL_STOP_SPEED;
+      targetSpeed  = WHEEL_STOP_SPEED;
+      stopMotorsImmediately();
+      break;
+
+    case State::ACTIVE_BRAKING:
+      if (currentMs - brakeStartMs >= ACTIVE_BRAKE_PULSE_MS) {
+        isBrakingActive = false;
+        currentSpeed    = WHEEL_STOP_SPEED;
+        currentDir      = targetDir;
+      } else {
+        applyRawMotorCommand(targetDir, WHEEL_BRAKE_PULSE_SPEED);
+      }
+      break;
+
+    case State::MOVE_FORWARD:
+      targetDir   = FORWARD;
+      targetSpeed = WHEEL_CRUISE_SPEED;
+      updateSmoothAcceleration(currentMs);
+      applyRawMotorCommand(currentDir, currentSpeed);
+      break;
+
+    case State::MOVE_BACKWARD:
+      targetDir   = BACKWARD;
+      targetSpeed = WHEEL_CRUISE_SPEED;
+      updateSmoothAcceleration(currentMs);
+      applyRawMotorCommand(currentDir, currentSpeed);
+      break;
+
+    case State::EVADE_STRAFE_Y:
+      break;
+  }
+}
+void startActiveBrakePulse(unsigned long nowMs, uint8_t newDirection) {
+  isBrakingActive = true;
+  brakeStartMs = nowMs;
+  targetDir = newDirection;
+}
+void updateSmoothAcceleration(unsigned long nowMs) {
+  if (nowMs - lastUpdateMs < ACCEL_STEP_DELAY_MS) {
+    return;
+  }
+  lastUpdateMs = nowMs;
+
+  if (currentSpeed < targetSpeed) {
+    currentSpeed += ACCEL_SPEED_STEP;
+    if (currentSpeed > targetSpeed) {
+      currentSpeed = targetSpeed;
+    }
+  }
+}
+// Боковий рух по осі Y
+void applyStrafeCommand(StrafeDirection direction, int speed) {
+  for (int i = FIRST_MOTOR_INDEX; i < MOTORS_COUNT; i++) {
+    motors[i].setSpeed(speed);
+  }
+  if (direction == StrafeDirection::RIGHT) {
+    // Рух праворуч: зовнішні колеса крутяться назустріч, внутрішні — нарізно
+    motors[0].run(FORWARD);   // M1: Переднє ліве
+    motors[1].run(BACKWARD);  // M2: Заднє ліве
+    motors[2].run(FORWARD);   // M3: Заднє праве
+    motors[3].run(BACKWARD);  // M4: Переднє праве
+  } else {
+    // Рух ліворуч: дзеркальна комбінація
+    motors[0].run(BACKWARD);  // M1: Переднє ліве
+    motors[1].run(FORWARD);   // M2: Заднє ліве
+    motors[2].run(BACKWARD);  // M3: Заднє праве
+    motors[3].run(FORWARD);   // M4: Переднє праве
+  }
+}
+void applyRawMotorCommand(uint8_t direction, int speed) {
+  for (int i = FIRST_MOTOR_INDEX; i < MOTORS_COUNT; i++) {
+    motors[i].setSpeed(speed);
+    motors[i].run(direction);
+  }
+}
+void stopMotorsImmediately() {
+  for (int i = FIRST_MOTOR_INDEX; i < MOTORS_COUNT; i++) {
+    motors[i].setSpeed(WHEEL_STOP_SPEED);
+    motors[i].run(RELEASE);
+  }
+}
