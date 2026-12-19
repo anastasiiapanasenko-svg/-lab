@@ -1,0 +1,78 @@
+const int PIN_LATCH = 6; // latchPin
+const int PIN_CLOCK = 7; // clockPin
+const int PIN_DATA  = 5; // dataPin
+const unsigned int ANIMATION_DELAY_MS = 100; // (мс)
+const uint8_t MATRIX_SIZE = 8;   // Розмірність матриці (8x8)
+const uint8_t BITS_PER_BYTE = 8;   // Кількість бітів у регістрі
+// Іменовані індексні та бітові константи
+const uint8_t INDEX_START = 0;
+const uint8_t BIT_SHIFT_BASE = 1;
+const uint8_t MSB_BIT_INDEX = BITS_PER_BYTE - 1; // Старший біт (7)
+// Індекс центральної лінії для руху одного світлодіода
+const uint8_t CENTER_LINE_INDEX = 3;
+
+class LedMatrixCross {
+private:
+
+  void shiftOutManual(uint8_t value) {
+    for (int i = MSB_BIT_INDEX; i >= INDEX_START; --i) { // проходимо побітово зліва направо
+      bool bitState = (value >> i) & BIT_SHIFT_BASE;
+      digitalWrite(PIN_DATA, bitState ? HIGH : LOW);
+
+      digitalWrite(PIN_CLOCK, HIGH);
+      digitalWrite(PIN_CLOCK, LOW);
+    }
+  }
+  void writeColumnsAndRows(uint8_t colsMask, uint8_t rowsMask) {
+    digitalWrite(PIN_LATCH, LOW);
+    // 1-им відправляємо rowsMask — завантажуємо 8 бітів рядків ( 2-й регістр)
+    shiftOutManual(rowsMask);
+    // 2-им відправляємо colsMask — завантажуємо 8 бітів колонок ( 1-му регістрі)
+    shiftOutManual(colsMask);
+
+    digitalWrite(PIN_LATCH, HIGH);
+  }
+  void runVerticalScan() {
+    uint8_t colsMask = ~(BIT_SHIFT_BASE << CENTER_LINE_INDEX);
+
+    for (uint8_t i = INDEX_START; i < MATRIX_SIZE; i++) {
+      uint8_t rowMask = (BIT_SHIFT_BASE << i);
+
+      writeColumnsAndRows(colsMask, rowMask);
+      delay(ANIMATION_DELAY_MS);
+    }
+  }
+  void runHorizontalScan() {
+    uint8_t rowMask = (BIT_SHIFT_BASE << CENTER_LINE_INDEX);
+
+    for (int i = MSB_BIT_INDEX; i >= INDEX_START; i--) {
+      uint8_t colsMask = ~(BIT_SHIFT_BASE << i);
+
+      writeColumnsAndRows(colsMask, rowMask);
+      delay(ANIMATION_DELAY_MS);
+    }
+  }
+public:
+  void begin() {
+    pinMode(PIN_LATCH, OUTPUT);
+    pinMode(PIN_CLOCK, OUTPUT);
+    pinMode(PIN_DATA, OUTPUT);
+
+    digitalWrite(PIN_LATCH, LOW);
+    digitalWrite(PIN_CLOCK, LOW);
+    digitalWrite(PIN_DATA, LOW);
+  }
+  void runAnimation() {
+    runVerticalScan();
+    runHorizontalScan();
+  }
+};
+LedMatrixCross matrix;
+
+void setup() {
+  matrix.begin();
+}
+
+void loop() {
+  matrix.runAnimation();
+}
