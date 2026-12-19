@@ -1,0 +1,104 @@
+const int PIN_LED_GREEN = 13; //  SET
+const int PIN_LED_YELLOW = 12; // Заборонений
+const int PIN_LED_RED = 11; // RESET
+const int PIN_Q = 6; //  Q
+const int PIN_Q_BAR = 7; //  Q_bar
+const int PIN_SENSOR = 4; // Давач колізій
+const int PIN_RESET = 3; // Кнопка скидання
+const unsigned long BAUD_RATE = 9600; // Serial Plotter
+const unsigned int  DELAY_MS  = 50;   // Пауза оновлення графіка
+enum LatchState {
+  STATE_SET,       // Q = 1, Q_bar = 0 (Норма)
+  STATE_RESET,     // Q = 0, Q_bar = 1 (Скидання)
+  STATE_FORBIDDEN, // Q = 1, Q_bar = 1 (відразу дві кнопки)
+  STATE_UNKNOWN    // Невизначений стан
+};
+// Контейнер даних тригера
+struct TriggerData {
+  int q;
+  int qBar;
+  bool isForbidden;
+  LatchState state;
+};
+//1: Зчитування входів та обчислення стану RS-тригера
+TriggerData readTrigger() {
+  TriggerData data;
+  data.q    = digitalRead(PIN_Q);
+  data.qBar = digitalRead(PIN_Q_BAR);
+  // Одночасні 1 на виходах NAND
+  data.isForbidden = (data.q == HIGH && data.qBar == HIGH);
+  if (data.isForbidden) {
+    data.state = STATE_FORBIDDEN;
+  } 
+  else if (data.q == HIGH && data.qBar == LOW) {
+    data.state = STATE_SET;
+  } 
+  else if (data.q == LOW && data.qBar == HIGH) {
+    data.state = STATE_RESET;
+  } 
+  else {
+    data.state = STATE_UNKNOWN;
+  }
+  return data;
+}
+//Керування LED
+void setTrafficLight(LatchState state) {
+  // Вимикаємо всі світлодіоди перед оновленням
+  digitalWrite(PIN_LED_GREEN,  LOW);
+  digitalWrite(PIN_LED_YELLOW, LOW);
+  digitalWrite(PIN_LED_RED,    LOW);
+
+  switch (state) {
+    case STATE_SET:
+      digitalWrite(PIN_LED_GREEN, HIGH);  
+      break;
+    case STATE_RESET:
+      digitalWrite(PIN_LED_RED, HIGH); 
+      break;
+    case STATE_FORBIDDEN:
+      digitalWrite(PIN_LED_YELLOW, HIGH); 
+      break;
+
+    case STATE_UNKNOWN:
+    default:
+      break;
+  }
+}
+//Виведення даних у Serial lotter
+void sendTelemetry(const TriggerData& data) {
+  Serial.print("Q_SET:");
+  Serial.print(data.q);
+  Serial.print(" ");
+
+  Serial.print("Q_RESET:");
+  Serial.print(data.qBar);
+  Serial.print(" ");
+
+  Serial.print("FORBIDDEN:");
+  Serial.println(data.isForbidden ? 1 : 0);
+}
+// 4. ОСНОВНИЙ ЦИКЛ ПРОГРАМИ
+void setup() {
+  Serial.begin(BAUD_RATE);
+  // Налаштування пінів
+  pinMode(PIN_LED_GREEN, OUTPUT);
+  pinMode(PIN_LED_YELLOW, OUTPUT);
+  pinMode(PIN_LED_RED, OUTPUT);
+
+  pinMode(PIN_Q, INPUT);
+  pinMode(PIN_Q_BAR, INPUT);
+  pinMode(PIN_SENSOR, INPUT);
+  pinMode(PIN_RESET, INPUT);
+  // Початкове вимкнення індикації
+  setTrafficLight(STATE_UNKNOWN);
+}
+void loop() {
+  // 1. Отримуємо актуальні дані з тригера
+  TriggerData current = readTrigger();
+  // 2. Включаємо відповідне світло 
+  setTrafficLight(current.state);
+  // 3. Відправляємо графік у Serial Plotter
+  sendTelemetry(current);
+  // 4. Пауза
+  delay(DELAY_MS);
+}
