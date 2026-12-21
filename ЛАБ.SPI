@@ -1,0 +1,38 @@
+#include <SPI.h>
+#include <LiquidCrystal.h>
+// Піни та конфігурація SPI / MCP41010
+constexpr uint8_t  POT_CS_PIN = 10;
+constexpr uint8_t  CMD_WRITE_POT0 = 0x11;     // Команда запису для MCP41010
+constexpr uint32_t SPI_FREQ = 1000000UL;      // 100000, 1000000, 4000000 Гц
+constexpr uint8_t  SPI_MODE = SPI_MODE3;      // SPI_MODE0..3
+// Параметри циклу контрастності
+constexpr uint8_t  CONTRAST_MAX = 100;
+constexpr uint8_t  CONTRAST_STEP = 5;
+constexpr uint16_t STEP_DELAY_MS = 400;
+// LCD 1602: RS=12, E=7 (перенесено з 11), D4=5, D5=4, D6=3, D7=2
+LiquidCrystal lcd(12, 7, 5, 4, 3, 2);
+
+void setup() {
+  pinMode(POT_CS_PIN, OUTPUT);
+  digitalWrite(POT_CS_PIN, HIGH);
+  SPI.begin();
+
+  lcd.begin(16, 2);
+  lcd.print("WOOOOW");
+  lcd.setCursor(0, 1);
+  lcd.print("Contrast Test");
+}
+void setPotentiometer(uint8_t value) {
+  SPI.beginTransaction(SPISettings(SPI_FREQ, MSBFIRST, SPI_MODE));
+  digitalWrite(POT_CS_PIN, LOW);
+  SPI.transfer(CMD_WRITE_POT0);
+  SPI.transfer(value);
+  digitalWrite(POT_CS_PIN, HIGH);
+  SPI.endTransaction();
+}
+void loop() {
+  for (uint8_t val = 0; val <= CONTRAST_MAX; val += CONTRAST_STEP) {
+    setPotentiometer(val);
+    delay(STEP_DELAY_MS);
+  }
+}
