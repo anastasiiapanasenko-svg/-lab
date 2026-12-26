@@ -1,0 +1,58 @@
+#include <Servo.h>
+
+constexpr uint8_t NUM_CHANNELS = 8;
+constexpr uint8_t DEMUX_PINS[NUM_CHANNELS] = {4, 5, 6, 7, 8, 9, 10, 11};
+constexpr uint8_t SERVO_PIN = 12;
+
+constexpr int MIN_POSITION = 0;
+constexpr int MAX_POSITION = 7;
+constexpr int INVALID_POSITION = -1;
+
+constexpr int MIN_ANGLE_DEG = 0;
+constexpr int MAX_ANGLE_DEG = 180;
+
+constexpr unsigned long SERIAL_BAUD_RATE = 9600;
+constexpr unsigned long POLL_INTERVAL_MS = 50;
+
+Servo servo;
+int readDemuxPosition() {
+  for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
+    if (digitalRead(DEMUX_PINS[channel]) == LOW) {
+      return static_cast<int>(channel);
+    }
+  }
+  return INVALID_POSITION;
+}
+int setServoPosition(int position) {
+  const int clampedPosition = constrain(position, MIN_POSITION, MAX_POSITION);
+  const int angle = map(clampedPosition, MIN_POSITION, MAX_POSITION, MIN_ANGLE_DEG, MAX_ANGLE_DEG);
+  servo.write(angle);
+  return angle;
+}
+void setup() {
+  Serial.begin(SERIAL_BAUD_RATE);
+
+  for (uint8_t i = 0; i < NUM_CHANNELS; i++) {
+    pinMode(DEMUX_PINS[i], INPUT);
+  }
+
+  servo.attach(SERVO_PIN);
+  setServoPosition(MIN_POSITION);
+}
+void loop() {
+  static int lastPosition = INVALID_POSITION;
+  const int currentPosition = readDemuxPosition();
+
+  if (currentPosition != INVALID_POSITION && currentPosition != lastPosition) {
+    const int angle = setServoPosition(currentPosition);
+
+    Serial.print("Position: ");
+    Serial.print(currentPosition);
+    Serial.print(" | Angle: ");
+    Serial.print(angle);
+    Serial.println(" deg");
+
+    lastPosition = currentPosition;
+  }
+  delay(POLL_INTERVAL_MS);
+}
